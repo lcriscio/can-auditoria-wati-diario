@@ -9,6 +9,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import time as time_mod
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -22,12 +24,35 @@ TOL_ANTIGO_MIN = 30  # contato antigo: entra no alerta após esse tempo sem resp
 SAIDA = os.path.join("data", "radar")
 
 
+PAUSA_ENTRE_CHAMADAS = 0.35  # s; evita estourar o limite de requisições da WATI
+ESPERAS_429 = [5, 15, 30, 60, 90]  # s; novas tentativas em 429/5xx (~3,5 min no total)
+_ultima_chamada = [0.0]
+
+
 def get(url):
-    r = subprocess.run(["curl", "-sS", "-w", "\n%{http_code}", url], capture_output=True, text=True, timeout=90)
-    corpo, _, status = r.stdout.rpartition("\n")
-    if status != "200":
+    """GET na WATI com pausa entre chamadas e novas tentativas em 429 (limite) e 5xx."""
+    for tentativa in range(len(ESPERAS_429) + 1):
+        espera = PAUSA_ENTRE_CHAMADAS - (time_mod.monotonic() - _ultima_chamada[0])
+        if espera > 0:
+            time_mod.sleep(espera)
+        with tempfile.NamedTemporaryFile("r", suffix=".hdr") as h:
+            r = subprocess.run(["curl", "-sS", "-D", h.name, "-w", "\n%{http_code}", url],
+                               capture_output=True, text=True, timeout=90)
+            cab = h.read()
+        _ultima_chamada[0] = time_mod.monotonic()
+        corpo, _, status = r.stdout.rpartition("\n")
+        if status == "200":
+            return json.loads(corpo)
+        if (status == "429" or status.startswith("5") or status == "000") and tentativa < len(ESPERAS_429):
+            ra = next((l.split(":", 1)[1].strip() for l in cab.splitlines()
+                       if l.lower().startswith("retry-after:")), "")
+            pausa = int(ra) if ra.isdigit() else ESPERAS_429[tentativa]
+            pausa = min(max(pausa, ESPERAS_429[tentativa]), 120)
+            print(f"aviso WATI: HTTP {status} em {url.split('?')[0].rsplit('/', 1)[-1]}; "
+                  f"nova tentativa em {pausa}s", file=sys.stderr)
+            time_mod.sleep(pausa)
+            continue
         sys.exit(f"ERRO WATI: HTTP {status} em {url.split('?')[0]}")
-    return json.loads(corpo)
 
 
 def hora_local(it):
