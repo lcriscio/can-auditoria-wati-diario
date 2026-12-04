@@ -22,6 +22,11 @@ HORA_PRIMEIRO_EMAIL = 9
 TOL_NOVO_MIN = 5     # contato novo: entra no alerta após esse tempo sem o primeiro atendimento
 TOL_ANTIGO_MIN = 30  # contato antigo: entra no alerta após esse tempo sem resposta do time
 SAIDA = os.path.join("data", "radar")
+# donos da Can (fazem testes pelo WhatsApp): nunca entram no alerta
+FONES_IGNORADOS = [
+    "+5511992154735",  # Léo
+    "+5511976110712",  # Jessica
+]
 
 
 PAUSA_ENTRE_CHAMADAS = 0.35  # s; evita estourar o limite de requisições da WATI
@@ -53,6 +58,17 @@ def get(url):
             time_mod.sleep(pausa)
             continue
         sys.exit(f"ERRO WATI: HTTP {status} em {url.split('?')[0]}")
+
+
+def chave_fone(x):
+    """DDD + últimos 8 dígitos, para casar o número com ou sem +55 e com ou sem o nono dígito."""
+    f = "".join(ch for ch in str(x or "") if ch.isdigit())
+    if f.startswith("55") and len(f) >= 12:
+        f = f[2:]
+    return f[:2] + f[-8:] if len(f) >= 10 else f
+
+
+IGNORADOS = {chave_fone(f) for f in FONES_IGNORADOS}
 
 
 def hora_local(it):
@@ -150,6 +166,8 @@ def main():
     candidatos = []
     for c in ativos:
         fone = c.get("phone") or c.get("wAid")
+        if chave_fone(fone) in IGNORADOS:
+            continue
         d = get(f"{BASE}/getMessages/{fone}?pageSize=100&pageNumber=1")
         itens = (d.get("messages") or {}).get("items") or []
         conv_id = next((it["conversationId"] for it in itens if it.get("conversationId")), None)
